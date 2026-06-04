@@ -8,9 +8,9 @@
 
 services:
   bot:
-    # Override with IMAGE=ghcr.io/<your-gh-user>/discord-ensemble:latest in .env,
-    # or edit OWNER below to your GitHub owner/org.
-    image: ${IMAGE:-ghcr.io/OWNER/discord-ensemble:latest}
+    # Override with IMAGE=ghcr.io/<your-gh-user>/discord-ensemble:latest in .env
+    # if you fork it; default points at the published image.
+    image: ${IMAGE:-ghcr.io/pullaf/discord-ensemble:latest}
     env_file:
       - path: .env
         required: false
@@ -20,8 +20,9 @@ services:
     restart: unless-stopped
     ports:
       # Dashboard has NO auth — bind to localhost or a private LAN/VPN interface.
-      # Set DASHBOARD_BIND to a VPN/LAN IP, or 0.0.0.0 ONLY behind a firewall.
-      - "${DASHBOARD_BIND:-127.0.0.1}:8080:8080"
+      # DASHBOARD_BIND = the server's own LAN/VPN IP (e.g. 192.168.1.50), or
+      # 127.0.0.1 (SSH tunnel), or 0.0.0.0 ONLY behind a firewall.
+      - "${DASHBOARD_BIND:-127.0.0.1}:${DASHBOARD_PORT:-8080}:${DASHBOARD_PORT:-8080}"
     volumes:
       - ./data:/app/data                   # durable: personas, avatars, config, memory
     depends_on: [redis]
