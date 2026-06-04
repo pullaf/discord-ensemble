@@ -1,0 +1,78 @@
+"""Slash commands for managing personas (the orchestrator's control surface).
+
+Self-documenting in Discord's UI — users type /persona and see the options.
+Restricted to members with Manage Server. Registered on the client's command
+tree and synced per-guild on ready (instant) by main.py.
+"""
+from __future__ import annotations
+
+import discord
+from discord import app_commands
+
+from . import llm
+
+
+def register(tree: app_commands.CommandTree, persona_reg) -> None:
+    group = app_commands.Group(
+        name="persona", description="Manage AI characters",
+        default_permissions=discord.Permissions(manage_guild=True),
+    )
+
+    def _find(name: str):
+        return persona_reg.get(name) or persona_reg.by_name(name)
+
+    @group.command(name="list", description="List the characters and their status")
+    async def list_cmd(interaction: discord.Interaction):
+        ps = persona_reg.all()
+        if not ps:
+            await interaction.response.send_message("No characters yet. Use `/persona add`.", ephemeral=True)
+            return
+        lines = [f"{'🟢' if p.enabled else '⚪'} **{p.name}** (`{p.slug}`) — {len(p.keywords)} keywords"
+                 for p in ps]
+        await interaction.response.send_message("\n".join(lines), ephemeral=True)
+
+    @group.command(name="enable", description="Enable a character")
+    @app_commands.describe(name="character name or slug")
+    async def enable_cmd(interaction: discord.Interaction, name: str):
+        p = _find(name)
+        if not p:
+            await interaction.response.send_message(f"No character `{name}`.", ephemeral=True)
+            return
+        persona_reg.set_enabled(p.slug, True)
+        await interaction.response.send_message(f"🟢 Enabled **{p.name}**.", ephemeral=True)
+
+    @group.command(name="disable", description="Disable a character")
+    @app_commands.describe(name="character name or slug")
+    async def disable_cmd(interaction: discord.Interaction, name: str):
+        p = _find(name)
+        if not p:
+            await interaction.response.send_message(f"No character `{name}`.", ephemeral=True)
+            return
+        persona_reg.set_enabled(p.slug, False)
+        await interaction.response.send_message(f"⚪ Disabled **{p.name}**.", ephemeral=True)
+
+    @group.command(name="remove", description="Delete a character permanently")
+    @app_commands.describe(name="character name or slug")
+    async def remove_cmd(interaction: discord.Interaction, name: str):
+        p = _find(name)
+        if not p:
+            await interaction.response.send_message(f"No character `{name}`.", ephemeral=True)
+            return
+        persona_reg.remove(p.slug)
+        await interaction.response.send_message(f"🗑️ Removed **{p.name}**.", ephemeral=True)
+
+    @group.command(name="add", description="Create a character from a name (AI-generated persona)")
+    @app_commands.describe(name="e.g. 'a grumpy space pirate' or 'a cheerful barista'")
+    async def add_cmd(interaction: discord.Interaction, name: str):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            gen = await llm.generate_persona(name)
+        except Exception as e:  # noqa: BLE001
+            await interaction.followup.send(f"Generation failed: {e}", ephemeral=True)
+            return
+        p = persona_reg.create(name, gen["prompt"], gen["keywords"])
+        await interaction.followup.send(
+            f"✨ Created **{p.name}** (`{p.slug}`), enabled with "
+            f"{len(p.keywords)} keywords. Tweak it in the dashboard.", ephemeral=True)
+
+    tree.add_command(group)

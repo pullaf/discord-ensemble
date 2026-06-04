@@ -1,0 +1,104 @@
+# Two deployment shapes from one file, controlled by Compose profiles:
+#
+#   LOCAL (your 3080 Ti): small models on the GPU via Ollama
+#     docker compose --profile local up --build
+#
+#   CLOUD (small VPS, no GPU): both gatekeeper + brain on a cloud API,
+#   no Ollama container at all
+#     docker compose up --build
+#     (set GATEKEEPER_PROVIDER=anthropic, BRAIN_PROVIDER=anthropic,
+#      EMBED_PROVIDER=none in your .env)
+#
+# Mix and match per role — e.g. local gatekeeper + cloud brain — just by
+# starting the local profile and pointing BRAIN_PROVIDER=anthropic.
+
+services:
+  bot:
+    build: .
+    env_file:
+      - path: .env
+        required: false   # allow supplying env via the host/orchestrator instead
+    environment:
+      REDIS_URL: "${REDIS_URL:-redis://redis:6379}"   # flow-state persistence
+      CONFIG_FILE: "/app/data/config.json"            # durable tuned config
+    restart: unless-stopped
+    ports:
+      - "8080:8080"       # debug dashboard -> http://localhost:8080
+    volumes:
+      - ./data:/app/data  # config.json lives here — inspect/edit on the host
+    depends_on: [redis]
+    # No hard dependency on ollama: on a cloud-only VPS you won't run it.
+    networks: [botnet]
+
+  # Ephemeral conversation-flow state (survives bot reboots; entries self-expire
+  # via TTL = engagement timeout). Tiny; runs in both local and cloud shapes.
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "60", "1", "--appendonly", "no"]
+    volumes:
+      - redis_data:/data
+    networks: [botnet]
+    restart: unless-stopped
+
+  # One Ollama server hosts ALL local models — no need for a container per model.
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["local"]
+    ports:
+      # Host 11435 -> container 11434 (host 11434 is taken by a host-side Ollama).
+      # The bot reaches this over the internal network as ollama:11434 regardless.
+      - "11435:11434"
+    volumes:
+      - ollama_models:/root/.ollama
+    networks: [botnet]
+    restart: unless-stopped
+    environment:
+      # Keep up to 3 models resident at once (gate 3B + brain 7B + embed ≈ 7.5 GB,
+      # fits in 12 GB) and never evict them, so there's no cold-start mid-chat.
+      OLLAMA_MAX_LOADED_MODELS: "3"
+      OLLAMA_NUM_PARALLEL: "2"
+      OLLAMA_KEEP_ALIVE: "-1"
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+    # CDI device passthrough (Docker 29 + NVIDIA Container Toolkit's CDI spec).
+    # If you instead registered the `nvidia` Docker runtime, you could swap this
+    # for the legacy `deploy.resources.reservations.devices` block.
+    devices:
+      - "nvidia.com/gpu=all"
+
+  # One-shot: pulls the configured models, then warms each one so it's resident
+  # in VRAM before the bot's first request. Exits when done.
+  ollama-init:
+    image: ollama/ollama:latest
+    profiles: ["local"]
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      OLLAMA_HOST: "ollama:11434"
+      GATEKEEPER_MODEL: "${GATEKEEPER_MODEL:-qwen2.5:3b-instruct}"
+      BRAIN_MODEL: "${BRAIN_MODEL:-qwen2.5:7b-instruct}"
+      EMBED_MODEL: "${EMBED_MODEL:-nomic-embed-text}"
+    entrypoint: ["/bin/sh", "-c"]
+    command: >
+      "set -e;
+       for m in \"$$GATEKEEPER_MODEL\" \"$$BRAIN_MODEL\" \"$$EMBED_MODEL\"; do
+         echo \"pulling $$m\"; ollama pull \"$$m\";
+       done;
+       echo 'warming chat models...';
+       ollama run \"$$GATEKEEPER_MODEL\" 'hi' >/dev/null 2>&1 || true;
+       ollama run \"$$BRAIN_MODEL\" 'hi' >/dev/null 2>&1 || true;
+       echo 'all models pulled, warmed, and resident.'"
+    networks: [botnet]
+    restart: "no"
+
+networks:
+  botnet:
+
+volumes:
+  ollama_models:
+  redis_data:

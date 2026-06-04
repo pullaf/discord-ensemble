@@ -1,0 +1,134 @@
+# discord-ensemble
+
+One Discord bot that hosts **many AI characters**. A single bot user acts as an
+**orchestrator** — it never speaks as itself; instead it decides which
+character(s) should respond and posts their replies through **webhooks** (each
+with its own name and avatar). Characters read the room, hold conversations,
+remember the people they talk to, and can even banter with each other — without
+spamming the channel.
+
+## Highlights
+
+- **Multi-character via webhooks** — add as many characters as you like; each
+  appears with its own name/avatar. No separate bot token per character.
+- **Orchestrator + gatekeeper** — debounces bursts, then decides *whether* each
+  character should speak (direct mention/reply → always; interest keywords →
+  sometimes; ambient chatter → rarely; quiet 1:1 → eager). It doesn't reply to
+  everything.
+- **Conversation flows + topic isolation** — tracks independent conversation
+  threads per channel so a character engages the thread it's in and ignores
+  unrelated side-chat; flows expire when idle.
+- **Loop governor** — caps character-to-character chatter so they can riff off
+  each other without looping forever.
+- **Per-character memory** — a cheap model distills durable facts about each
+  user (per character, per server), stored as JSON files; stale facts decay and
+  long-absent users are forgotten.
+- **Pluggable LLM per role** — `embed` / `gatekeeper` / `brain`, each
+  independently `ollama` (local) | `anthropic` | `openai` (or any
+  OpenAI-compatible endpoint via `OPENAI_BASE_URL`).
+- **Live dashboard** — watch decisions, flows, and memory; tune behavior; and
+  create/edit characters (including pasting an avatar image) — all without a
+  restart.
+- **Slash commands** — `/persona list | add | enable | disable | remove`, with
+  `/persona add` generating a character from just a name.
+
+## Two-tier model strategy
+
+| Role | What it does | Local default | Cloud option |
+|------|--------------|---------------|--------------|
+| `embed` | topic similarity between flows | `nomic-embed-text` | OpenAI `text-embedding-3-small` |
+| `gatekeeper` | "should this character speak?" + routing | `qwen2.5:3b-instruct` | `gpt-5.4-nano` / `claude-haiku` |
+| `brain` | the in-character reply | `qwen2.5:7b-instruct` | `gpt-5.4-mini` / `claude-sonnet` |
+
+The high-frequency gating/embeddings can stay cheap/local while only actual
+replies hit a bigger model — or run everything in the cloud (no GPU).
+
+## Requirements
+
+- A Discord application + bot, invited with the **`bot`** and
+  **`applications.commands`** scopes and the **Manage Webhooks** permission, and
+  with the **Message Content Intent** enabled (Developer Portal → Bot →
+  Privileged Gateway Intents).
+- Docker + Docker Compose.
+- *(local GPU profile only)* an NVIDIA GPU + the NVIDIA Container Toolkit.
+
+## Setup
+
+```bash
+cp .env.example .env       # set DISCORD_TOKEN, pick providers, add API keys
+```
+
+### Run locally with a GPU (small models on the card)
+
+```bash
+docker compose --profile local up --build -d
+```
+
+Starts the bot, Redis, and Ollama (pulls + warms the local models on first run).
+
+### Run on a server / VPS (all cloud, no GPU)
+
+In `.env` set the providers to a cloud backend, e.g. OpenAI:
+
+```
+GATEKEEPER_PROVIDER=openai
+BRAIN_PROVIDER=openai
+EMBED_PROVIDER=openai
+OPENAI_API_KEY=sk-...
+```
+
+then deploy with the production compose (pulls the prebuilt image from GHCR):
+
+```bash
+docker compose -f docker-compose.prod.yml up -d
+```
+
+## Slash commands
+
+| Command | Description |
+|---------|-------------|
+| `/persona list` | list characters and whether they're enabled |
+| `/persona add <name>` | create a character (its persona is AI-generated) |
+| `/persona enable <name>` / `disable <name>` | toggle a character |
+| `/persona remove <name>` | delete a character |
+
+Restricted to members with **Manage Server**.
+
+## Dashboard
+
+Served at `http://localhost:${DASHBOARD_PORT:-8080}`:
+
+- **Activity** — live decision feed (who, which flow, tier, reply or why-silent)
+- **Flows** — active conversation threads with expiry/participants
+- **Memory** — per-character durable facts about each user (with a "forget" button)
+- **Config** — every behavior knob, with descriptions, applied live & persisted
+- **Characters** — list/add/edit/enable/disable, including pasting an avatar image
+
+> ⚠️ **The dashboard has no authentication** and can edit characters/config. Do
+> **not** expose its port to the public internet — bind it to localhost or a
+> private LAN/VPN interface (`DASHBOARD_BIND`) and/or firewall it.
+
+## Persistence
+
+- **Durable** (JSON files under `data/`): characters (`data/personas/`),
+  avatars, tuned config (`data/config.json`), and per-user memory
+  (`data/memory/`). Migrate by copying the `data/` folder.
+- **Ephemeral** (Redis): conversation flows, which expire by TTL.
+
+## Layout
+
+```
+bot/
+  main.py        # orchestrator: routing, gatekeeper, arbiter, loop governor, dispatch
+  personas.py    # character registry (data/personas/*.json)
+  webhooks.py    # per-character webhooks + avatars
+  commands.py    # /persona slash commands
+  flows.py       # conversation flows + topic isolation
+  gatekeeper.py  # "should this character speak?" decision
+  usermem.py     # per-character per-user memory (files + decay)
+  llm.py         # pluggable embed / gatekeeper / brain backends
+  monitor.py     # the web dashboard
+  persona.py     # the default seed character
+  config.py      # all env- and dashboard-driven settings
+  store.py       # Redis access (flows only)
+```

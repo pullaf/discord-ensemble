@@ -1,0 +1,42 @@
+# Production deploy (e.g. a VPS): pulls the prebuilt image from GHCR, all-cloud
+# inference (no GPU / no Ollama). Set providers to a cloud backend in .env.
+#
+#   # in .env:  GATEKEEPER_PROVIDER / BRAIN_PROVIDER / EMBED_PROVIDER = openai
+#   #           OPENAI_API_KEY=...  and (optionally) IMAGE / DASHBOARD_BIND
+#   docker compose -f docker-compose.prod.yml pull
+#   docker compose -f docker-compose.prod.yml up -d
+
+services:
+  bot:
+    # Override with IMAGE=ghcr.io/<your-gh-user>/discord-ensemble:latest in .env,
+    # or edit OWNER below to your GitHub owner/org.
+    image: ${IMAGE:-ghcr.io/OWNER/discord-ensemble:latest}
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      REDIS_URL: "redis://redis:6379"      # flows persistence
+      CONFIG_FILE: "/app/data/config.json"
+    restart: unless-stopped
+    ports:
+      # Dashboard has NO auth — bind to localhost or a private LAN/VPN interface.
+      # Set DASHBOARD_BIND to a VPN/LAN IP, or 0.0.0.0 ONLY behind a firewall.
+      - "${DASHBOARD_BIND:-127.0.0.1}:8080:8080"
+    volumes:
+      - ./data:/app/data                   # durable: personas, avatars, config, memory
+    depends_on: [redis]
+    networks: [botnet]
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "60", "1", "--appendonly", "no"]
+    volumes:
+      - redis_data:/data
+    networks: [botnet]
+    restart: unless-stopped
+
+networks:
+  botnet:
+
+volumes:
+  redis_data:
