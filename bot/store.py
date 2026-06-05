@@ -77,3 +77,26 @@ async def keys(match: str) -> list[str]:
     except Exception:  # noqa: BLE001
         pass
     return out
+
+
+async def lpush_trim(key: str, value: str, maxlen: int, ex: int) -> None:
+    """Atomically prepend value to a Redis list, trim it to maxlen, and refresh TTL."""
+    if _redis is None:
+        return
+    try:
+        pipe = _redis.pipeline()
+        pipe.lpush(key, value)
+        pipe.ltrim(key, 0, maxlen - 1)
+        pipe.expire(key, ex)
+        await pipe.execute()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+async def lrange(key: str, start: int, stop: int) -> list[str]:
+    if _redis is None:
+        return []
+    try:
+        return await _redis.lrange(key, start, stop)
+    except Exception:  # noqa: BLE001
+        return []

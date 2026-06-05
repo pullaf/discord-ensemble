@@ -20,7 +20,7 @@ from discord import app_commands
 from .config import cfg
 from .flows import FlowRegistry
 from .gatekeeper import decide
-from . import llm, monitor, store, flows, usermem, webhooks, commands, channels
+from . import llm, monitor, store, flows, usermem, webhooks, commands, channels, buffer
 from .personas import PersonaRegistry
 
 intents = discord.Intents.default()
@@ -42,14 +42,14 @@ SHARED_SUFFIX = (
 )
 
 
-def _strip_name_prefix(text: str, persona_obj, flow) -> str:
+def _strip_name_prefix(text: str, persona_obj, history: list[dict]) -> str:
     """Drop a leading 'Name:' the model copied from the transcript format —
-    only when it matches this persona or a real speaker in the flow."""
+    only when it matches this persona or a real speaker in the history."""
     m = re.match(r"\s*([^\n:]{1,40}):\s+(.*)", text, re.S)
     if not m:
         return text
     names = {persona_obj.name.lower()}
-    for turn in flow.history:
+    for turn in history:
         mm = re.match(r"([^\n:]{1,40}):\s", turn.get("content", ""))
         if mm:
             names.add(mm.group(1).strip().lower())
@@ -319,6 +319,11 @@ async def _handle_human_batch(batch: list[discord.Message]):
     active = _active_humans(cid)
     wild = channels.is_wild(cid) and not channels.is_hushed(cid)
 
+    # Push each message to the shared channel buffer so every persona's brain
+    # sees a complete, ordered view of what was actually said in this channel.
+    for m in batch:
+        await buffer.push(cid, m.author.display_name, m.content)
+
     candidates = []
     for p in persona_reg.enabled():
         reg = flow_reg(p.slug)
@@ -407,14 +412,18 @@ async def _do_reply(channel, cid: int, persona_obj, flow, human_author,
     gid = channel.guild.id if channel.guild else 0
     memory = usermem.facts_block(persona_obj.slug, gid, human_author.id) if human_author else ""
     system = f"{persona_obj.prompt}\n\n{SHARED_SUFFIX}"
+    # Use the shared channel buffer for context: every persona sees the same
+    # real channel history (humans + all other persona replies), not a private
+    # per-character silo that misses what others have already said.
+    brain_history = await buffer.build_brain_history(cid, persona_obj.slug)
     try:
-        reply = await llm.brain_reply(system, flow.history, memory=memory)
+        reply = await llm.brain_reply(system, brain_history, memory=memory)
     except Exception as e:  # noqa: BLE001
         print(f"[dispatch] brain error: {e}", flush=True)
         return
     if not reply:
         return
-    reply = _strip_name_prefix(reply, persona_obj, flow)
+    reply = _strip_name_prefix(reply, persona_obj, brain_history)
 
     # Faked reply (webhooks can't do native replies) — sparingly, in group chats.
     if source_msg is not None and multiuser and random.random() < cfg.reply_quote_chance:
@@ -429,6 +438,10 @@ async def _do_reply(channel, cid: int, persona_obj, flow, human_author,
                           text="webhook send failed — needs Manage Webhooks", route="-",
                           tier="dropped", respond=False, detail="no webhook")
         return
+
+    # Push the reply into the shared buffer so other personas and future replies
+    # in this channel can see what was just said.
+    await buffer.push(cid, persona_obj.name, reply, is_persona=True, persona_slug=persona_obj.slug)
 
     flow.add_message(persona_uid(persona_obj.slug), persona_obj.name, reply, is_bot=True)
     flow.bot_last_spoke = time.time()

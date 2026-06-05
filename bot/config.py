@@ -124,6 +124,11 @@ class Config:
     # semantic routing tracks the conversation as it drifts.
     topic_refresh_every: int = field(default_factory=lambda: _i("TOPIC_REFRESH_EVERY", 5))
 
+    # Shared channel buffer: how many messages to keep per channel. All personas
+    # draw their brain context from this unified history (not per-character silos),
+    # so every character sees the same reality of what was actually said.
+    channel_buffer_size: int = field(default_factory=lambda: _i("CHANNEL_BUFFER_SIZE", 50))
+
     # Durable config file. Seeded from .env on first ever boot, then it becomes
     # the source of truth (the dashboard writes here; .env no longer overrides).
     config_file: str = field(default_factory=lambda: _s("CONFIG_FILE", "/app/data/config.json"))
@@ -233,6 +238,7 @@ _TUNABLE = {
     "chars_per_second": float,
     "max_typing_delay": float,
     "use_llm_gate": _as_bool,
+    "channel_buffer_size": int,
 }
 
 
