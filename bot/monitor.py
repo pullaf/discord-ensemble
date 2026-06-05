@@ -311,10 +311,22 @@ _INDEX_HTML = """<!doctype html>
 const t = ts => new Date(ts*1000).toLocaleTimeString();
 const esc = s => (s||"").replace(/[&<>]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
 const val = id => document.getElementById(id).value;
-async function forgetUser(persona, guild, user){
-  if(!confirm('Forget this user\\'s memory for '+persona+'?')) return;
-  await fetch('/api/users', {method:'POST', headers:{'Content-Type':'application/json'},
+async function _forget(persona, guild, user){
+  return fetch('/api/users', {method:'POST', headers:{'Content-Type':'application/json'},
     body: JSON.stringify({action:'forget', persona, guild, user})});
+}
+async function forgetUser(persona, guild, user){
+  if(!confirm('Forget '+persona+'\\'s memory of this user?')) return;
+  await _forget(persona, guild, user);
+  tick();  // reflect the removal immediately
+}
+async function forgetAll(guild, user){
+  if(!confirm('Forget ALL characters\\' memories of this user?')) return;
+  const us = await fetch('/api/users').then(r=>r.json());
+  await Promise.all(us
+    .filter(u=>String(u.guild)===String(guild) && String(u.user)===String(user))
+    .map(u=>_forget(u.persona, guild, user)));
+  tick();
 }
 function showTab(name){
   document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active', t.dataset.tab===name));
@@ -430,10 +442,24 @@ async function tick(){
         `<div class="txt">topic: ${esc(f.topic)||'<span class=meta>—</span>'}</div>${recent}</div>`;
     }).join('') : '<span class="meta">none — idle</span>';
     const us = await fetch('/api/users').then(r=>r.json());
-    document.getElementById('users').innerHTML = us.length ? us.map(u=>
-      `<div class="flow"><b>${esc(u.name)}</b> <span class="meta">· remembered by ${esc(u.persona)} · ${u.pending} pending</span>`+
-      `<button style="background:#6e2530;float:right;padding:2px 8px" onclick="forgetUser('${esc(u.persona)}',${u.guild},${u.user})">forget</button>`+
-      `<div class="txt" style="white-space:pre-wrap">${esc(u.facts) || '<span class="meta">no facts yet</span>'}</div></div>`
+    // Group by user (one block per person), listing each character's memory of them.
+    const groups = {};
+    for(const u of us){
+      const k = u.guild+'/'+u.user;
+      (groups[k] = groups[k] || {name:u.name, guild:u.guild, user:u.user, items:[]}).items.push(u);
+    }
+    const gl = Object.values(groups);
+    document.getElementById('users').innerHTML = gl.length ? gl.map(g=>
+      `<div class="flow"><b>${esc(g.name)}</b> `+
+      `<span class="meta">· ${g.items.length} character${g.items.length>1?'s':''} remember them</span>`+
+      `<button style="background:#6e2530;float:right;padding:2px 8px" onclick="forgetAll('${g.guild}','${g.user}')">forget all</button>`+
+      g.items.map(u=>
+        `<div style="margin:6px 0 0;padding-left:8px;border-left:2px solid #30363d">`+
+        `<span class="meta">${esc(u.persona)} · ${u.pending} pending</span>`+
+        `<button style="background:#6e2530;float:right;padding:1px 7px;font-size:11px" onclick="forgetUser('${esc(u.persona)}','${u.guild}','${u.user}')">forget</button>`+
+        `<div class="txt" style="white-space:pre-wrap">${esc(u.facts) || '<span class="meta">no facts yet</span>'}</div></div>`
+      ).join('')+
+      `</div>`
     ).join('') : '<span class="meta">no one remembered yet</span>';
   } catch(err){ document.getElementById('status').textContent = 'disconnected: '+err; }
 }

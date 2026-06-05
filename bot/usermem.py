@@ -140,7 +140,10 @@ def snapshot() -> list[dict]:
     out = []
     for (slug, gid, uid), rec in _cache.items():
         out.append({
-            "persona": slug, "guild": gid, "user": uid,
+            # IDs as strings: Discord snowflakes exceed JS's safe-integer range,
+            # so emitting them as JSON numbers would round them in the browser
+            # (and break the forget button, which round-trips them back).
+            "persona": slug, "guild": str(gid), "user": str(uid),
             "name": rec.get("name", "?"), "facts": rec.get("facts", ""),
             "pending": rec.get("count", 0), "last_seen": int(rec.get("last_seen", 0)),
         })
