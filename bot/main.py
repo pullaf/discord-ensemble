@@ -177,7 +177,8 @@ class CharacterClient(discord.Client):
         await usermem.load_all()
         asyncio.create_task(usermem.flush_loop())
 
-        monitor.bind(lambda: _flows_snapshot(), persona_reg)
+        monitor.bind(lambda: _flows_snapshot(), persona_reg,
+                 lambda: [(g.id, g.name) for g in client.guilds])
         await monitor.start_dashboard()
 
         commands.register(self.tree, persona_reg)
@@ -326,6 +327,8 @@ async def _handle_human_batch(batch: list[discord.Message]):
 
     candidates = []
     for p in persona_reg.enabled():
+        if not p.active_in(gid):
+            continue
         reg = flow_reg(p.slug)
         flow, reason = await reg.route(
             channel_id=cid, author_id=author.id, name=author.display_name,
@@ -355,6 +358,7 @@ async def _on_persona_message(message: discord.Message, slug: str):
     them react, under the loop governor."""
     channel = message.channel
     cid = channel.id
+    gid = channel.guild.id if channel.guild else 0
     content = message.content
     speaker = persona_reg.get(slug)
     speaker_name = speaker.name if speaker else slug
@@ -369,6 +373,8 @@ async def _on_persona_message(message: discord.Message, slug: str):
     candidates = []
     for p in persona_reg.enabled():
         if p.slug == slug:
+            continue
+        if not p.active_in(gid):
             continue
         reg = flow_reg(p.slug)
         flow, reason = await reg.route(

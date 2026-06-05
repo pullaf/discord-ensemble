@@ -23,11 +23,14 @@ def register(tree: app_commands.CommandTree, persona_reg) -> None:
     def _find(name: str):
         return persona_reg.get(name) or persona_reg.by_name(name)
 
-    @group.command(name="list", description="List the characters and their status")
+    @group.command(name="list", description="List the characters active in this server")
     async def list_cmd(interaction: discord.Interaction):
-        ps = persona_reg.all()
+        gid = interaction.guild_id or 0
+        ps = [p for p in persona_reg.all() if gid in p.guilds]
         if not ps:
-            await interaction.response.send_message("No characters yet. Use `/persona add`.", ephemeral=True)
+            await interaction.response.send_message(
+                "No characters are assigned to this server yet. "
+                "Add them via the dashboard.", ephemeral=True)
             return
         lines = [f"{'🟢' if p.enabled else '⚪'} **{p.name}** (`{p.slug}`) — {len(p.keywords)} keywords"
                  for p in ps]

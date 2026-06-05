@@ -26,6 +26,7 @@ from . import usermem, llm, webhooks
 _events: deque[dict] = deque(maxlen=500)
 _flows_fn = None     # callable -> list[dict]
 _personas = None     # PersonaRegistry
+_guilds_fn = None    # callable -> list[(id, name)]
 
 
 def log_event(**kw) -> None:
@@ -33,15 +34,23 @@ def log_event(**kw) -> None:
     _events.appendleft(kw)
 
 
-def bind(flows_fn, personas) -> None:
-    global _flows_fn, _personas
+def bind(flows_fn, personas, guilds_fn=None) -> None:
+    global _flows_fn, _personas, _guilds_fn
     _flows_fn = flows_fn
     _personas = personas
+    _guilds_fn = guilds_fn
 
 
 # --------------------------------------------------------------------------- #
 # HTTP handlers
 # --------------------------------------------------------------------------- #
+async def _api_guilds(_request):
+    if _guilds_fn is None:
+        return web.json_response([])
+    # Emit IDs as strings — Discord snowflakes exceed JS Number.MAX_SAFE_INTEGER.
+    return web.json_response([{"id": str(gid), "name": name} for gid, name in _guilds_fn()])
+
+
 async def _api_events(_request):
     return web.json_response(list(_events))
 
@@ -54,6 +63,8 @@ async def _api_config(request):
     if request.method == "POST":
         try:
             data = await request.json()
+        except web.HTTPRequestEntityTooLarge:
+            return web.json_response({"error": "request too large"}, status=413)
         except Exception:  # noqa: BLE001
             return web.json_response({"error": "invalid json"}, status=400)
         changed = cfg.apply_overrides(data)
@@ -66,6 +77,8 @@ async def _api_users(request):
     if request.method == "POST":
         try:
             data = await request.json()
+        except web.HTTPRequestEntityTooLarge:
+            return web.json_response({"error": "request too large"}, status=413)
         except Exception:  # noqa: BLE001
             return web.json_response({"error": "invalid json"}, status=400)
         if data.get("action") == "forget":
@@ -106,6 +119,8 @@ async def _api_personas(request):
     if request.method == "POST":
         try:
             data = await request.json()
+        except web.HTTPRequestEntityTooLarge:
+            return web.json_response({"error": "image too large (max 16 MB)"}, status=413)
         except Exception:  # noqa: BLE001
             return web.json_response({"error": "invalid json"}, status=400)
         action = data.get("action")
@@ -140,6 +155,8 @@ async def _api_personas(request):
                 existing.avatar_url = data["avatar_url"]
             if "enabled" in data:
                 existing.enabled = bool(data["enabled"])
+            if "guilds" in data:
+                existing.guilds = [int(g) for g in data["guilds"] if str(g).isdigit() or isinstance(g, int)]
             _personas.save(existing)
             if data.get("avatar_data"):
                 _save_avatar(existing.slug, data["avatar_data"])
@@ -153,12 +170,13 @@ async def _api_personas(request):
         if data.get("avatar_data"):
             _save_avatar(p.slug, data["avatar_data"])
         return web.json_response({"ok": True, "slug": p.slug})
-    # GET
+    # GET — guild IDs as strings to avoid JS snowflake rounding.
     return web.json_response([{
         "slug": p.slug, "name": p.name, "prompt": p.prompt,
         "keywords": ", ".join(p.keywords), "names": ", ".join(p.names),
         "avatar_url": p.avatar_url, "enabled": p.enabled,
         "has_avatar": webhooks.has_local_avatar(p.slug),
+        "guilds": [str(g) for g in p.guilds],
     } for p in _personas.all()])
 
 
@@ -169,11 +187,12 @@ async def _index(_request):
 async def start_dashboard() -> Optional[web.AppRunner]:
     if not cfg.dashboard_enabled:
         return None
-    app = web.Application()
+    app = web.Application(client_max_size=16 * 1024 * 1024)  # 16 MB for avatar uploads
     app.add_routes([
         web.get("/", _index),
         web.get("/api/events", _api_events),
         web.get("/api/flows", _api_flows),
+        web.get("/api/guilds", _api_guilds),
         web.get("/api/config", _api_config),
         web.post("/api/config", _api_config),
         web.get("/api/users", _api_users),
@@ -288,6 +307,8 @@ _INDEX_HTML = """<!doctype html>
     <div class="cfgrow"><div><label>name</label></div>
       <input type="text" id="pname" style="width:200px;background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:5px;padding:2px 5px;font:inherit;"></div>
     <div class="cfgrow"><div><label>enabled</label></div><input type="checkbox" id="penabled"></div>
+    <label class="meta">servers — guilds where this character is active <span style="color:#f85149;font-size:10px">(assign at least one, or it stays silent everywhere)</span></label>
+    <div id="pguilds" style="margin:4px 0 12px;display:flex;flex-wrap:wrap;gap:6px;min-height:22px;"></div>
     <label class="meta">names — nicknames that summon this character (comma-separated; blank = use name)</label>
     <input type="text" id="pnames" style="width:100%;box-sizing:border-box;background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:5px;padding:4px 6px;font:inherit;margin:2px 0 10px;">
     <label class="meta">keywords (comma-separated)</label>
@@ -360,14 +381,19 @@ function _initAvatarPaste(){
 async function loadPersonas(){
   const ps = await fetch('/api/personas').then(r=>r.json());
   window._personas = ps;
-  document.getElementById('plist').innerHTML = ps.length ? ps.map(p=>
-    `<div class="flow"><b>${p.enabled?'🟢':'⚪'} ${esc(p.name)}</b> <span class="meta">(${esc(p.slug)}) · ${esc(p.keywords)||'no keywords'}</span>`+
-    `<span style="float:right">`+
-      `<button style="background:#30363d" onclick="editPersona('${p.slug}')">edit</button> `+
-      `<button style="background:#30363d" onclick="togglePersona('${p.slug}',${p.enabled?'false':'true'})">${p.enabled?'disable':'enable'}</button>`+
-    `</span></div>`).join('') : '<span class="meta">no characters yet — add one above</span>';
+  document.getElementById('plist').innerHTML = ps.length ? ps.map(p=>{
+    const gc = (p.guilds||[]).length;
+    const gBadge = gc ? `<span class="meta">· ${gc} server${gc>1?'s':''}</span>`
+      : `<span style="color:#f85149;font-size:11px">· ⚠ no servers</span>`;
+    return `<div class="flow"><b>${p.enabled?'🟢':'⚪'} ${esc(p.name)}</b> `+
+      `<span class="meta">(${esc(p.slug)}) · ${esc(p.keywords)||'no keywords'}</span> ${gBadge}`+
+      `<span style="float:right">`+
+        `<button style="background:#30363d" onclick="editPersona('${p.slug}')">edit</button> `+
+        `<button style="background:#30363d" onclick="togglePersona('${p.slug}',${p.enabled?'false':'true'})">${p.enabled?'disable':'enable'}</button>`+
+      `</span></div>`;
+  }).join('') : '<span class="meta">no characters yet — add one above</span>';
 }
-function editPersona(slug){
+async function editPersona(slug){
   const p = (window._personas||[]).find(x=>x.slug===slug); if(!p) return;
   _editingSlug = slug; _avatarData = null;
   document.getElementById('peditor').style.display='';
@@ -382,19 +408,34 @@ function editPersona(slug){
   if(p.has_avatar) _setPreview('/avatars/'+p.slug+'?t='+Date.now());
   else if(p.avatar_url) _setPreview(p.avatar_url);
   else _setPreview(null);
+  // Load guild checkboxes.
+  const assignedGuilds = new Set((p.guilds||[]).map(String));
+  const gz = document.getElementById('pguilds');
+  gz.innerHTML = '<span class="meta" style="font-size:11px">loading…</span>';
+  try {
+    const guilds = await fetch('/api/guilds').then(r=>r.json());
+    gz.innerHTML = guilds.length
+      ? guilds.map(g=>`<label style="display:flex;align-items:center;gap:5px;background:#21262d;padding:3px 10px;border-radius:4px;cursor:pointer;user-select:none">`+
+          `<input type="checkbox" name="pguild" value="${g.id}" ${assignedGuilds.has(String(g.id))?'checked':''}>`+
+          `${esc(g.name)}</label>`).join('')
+      : '<span class="meta">no servers found — is the bot in any server?</span>';
+  } catch(e){ gz.innerHTML = '<span style="color:#f85149">failed to load servers</span>'; }
 }
 async function _post(body){
   const msg = document.getElementById('pmsg');
   try {
-    const r = await fetch('/api/personas', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)}).then(r=>r.json());
-    msg.textContent = r.ok ? 'saved ✓' : (r.error||'error'); msg.style.color = r.ok ? '#3fb950' : '#f85149';
-    await loadPersonas();
-  } catch(e){ msg.textContent='error'; msg.style.color='#f85149'; }
-  setTimeout(()=>{ msg.textContent=''; }, 4000);
+    const resp = await fetch('/api/personas', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+    const r = await resp.json();
+    msg.textContent = r.ok ? 'saved ✓' : ('⚠ '+(r.error||'error')); msg.style.color = r.ok ? '#3fb950' : '#f85149';
+    if(r.ok) await loadPersonas();
+  } catch(e){ msg.textContent='⚠ '+e; msg.style.color='#f85149'; }
+  setTimeout(()=>{ msg.textContent=''; }, 5000);
 }
 async function savePersona(){
+  const guilds = [...document.querySelectorAll('#pguilds input[name=pguild]:checked')].map(i=>i.value);
   const body = {slug:_editingSlug, name:val('pname'), enabled:document.getElementById('penabled').checked,
-    names:val('pnames'), keywords:val('pkeywords'), avatar_url:val('pavatar'), prompt:val('pprompt')};
+    names:val('pnames'), keywords:val('pkeywords'), avatar_url:val('pavatar'), prompt:val('pprompt'),
+    guilds};
   if(_avatarData) body.avatar_data = _avatarData;
   await _post(body);
   _avatarData = null;

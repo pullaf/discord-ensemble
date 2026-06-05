@@ -32,12 +32,14 @@ class Persona:
     names: list[str] = field(default_factory=list)  # nicknames that summon this persona; falls back to [name]
     avatar_url: str = ""
     enabled: bool = True
+    guilds: list[int] = field(default_factory=list)  # opt-in: empty = silent everywhere
 
     def to_dict(self) -> dict:
         return {
             "slug": self.slug, "name": self.name, "prompt": self.prompt,
             "keywords": self.keywords, "names": self.names,
             "avatar_url": self.avatar_url, "enabled": self.enabled,
+            "guilds": self.guilds,
         }
 
     @classmethod
@@ -49,12 +51,20 @@ class Persona:
             names=[str(n) for n in d.get("names", []) if str(n).strip()],
             avatar_url=d.get("avatar_url", ""),
             enabled=bool(d.get("enabled", True)),
+            guilds=[int(g) for g in d.get("guilds", []) if str(g).isdigit() or isinstance(g, int)],
         )
 
     def listen_names(self) -> list[str]:
         """Names/nicknames that summon this persona. Falls back to the
         canonical name when no nicknames are configured."""
         return self.names or [self.name]
+
+    def active_in(self, guild_id: int) -> bool:
+        """Is this persona active in the given guild?
+        enabled is the master switch; guilds is the per-server opt-in list.
+        An empty guilds list means silent everywhere — characters must be
+        explicitly assigned to servers to speak."""
+        return self.enabled and guild_id in self.guilds
 
 
 class PersonaRegistry:
