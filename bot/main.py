@@ -207,6 +207,21 @@ def _flows_snapshot() -> list[dict]:
     return out
 
 
+async def _sync_commands(guild: discord.Guild) -> None:
+    """Publish the slash commands to one guild (instant, vs. global propagation)."""
+    try:
+        client.tree.copy_global_to(guild=guild)
+        await client.tree.sync(guild=guild)
+        print(f"[commands] synced to {guild.id}", flush=True)
+    except discord.Forbidden:
+        # Bot was invited without the applications.commands scope — re-invite with
+        # scope=bot+applications.commands or the commands can't register here.
+        print(f"[commands] sync forbidden for {guild.id} — missing "
+              f"applications.commands scope? re-invite the bot.", flush=True)
+    except discord.HTTPException as e:
+        print(f"[commands] sync failed for {guild.id}: {e}", flush=True)
+
+
 @client.event
 async def on_ready():
     global _commands_synced
@@ -217,12 +232,16 @@ async def on_ready():
     if not _commands_synced:
         _commands_synced = True
         for g in client.guilds:
-            try:
-                client.tree.copy_global_to(guild=g)
-                await client.tree.sync(guild=g)
-            except discord.HTTPException as e:
-                print(f"[commands] sync failed for {g.id}: {e}", flush=True)
+            await _sync_commands(g)
         print(f"[commands] synced to {len(client.guilds)} guild(s)", flush=True)
+
+
+@client.event
+async def on_guild_join(guild: discord.Guild):
+    # Added to a server while already running — on_ready won't fire again, so
+    # sync this guild's commands now instead of waiting for a restart.
+    print(f"[commands] joined guild {guild.id}; syncing commands", flush=True)
+    await _sync_commands(guild)
 
 
 @client.event
