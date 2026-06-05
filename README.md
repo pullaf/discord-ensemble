@@ -44,7 +44,9 @@ spamming the channel.
 - **Slash commands** — `/persona list | add | enable | disable | remove | wild |
   hush | unhush`, with `/persona add` generating a character from just a name,
   `/persona wild on|off|status` toggling free chatter for the current channel,
-  and `/persona hush` muting it until re-summoned.
+  and `/persona hush` muting it until re-summoned. `/persona add` takes a name
+  plus an optional brief ("a strict but caring Japanese teacher") so you can spin
+  up an original persona, not just a famous character.
 - **Default language** — `DEFAULT_LANGUAGE` (also live-tunable in the dashboard)
   keeps the bot's *internal* text — user-memory profiles and generated personas —
   in one language, even when users chat in many. Replies still mirror the user.

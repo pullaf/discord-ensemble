@@ -63,12 +63,15 @@ def register(tree: app_commands.CommandTree, persona_reg) -> None:
         persona_reg.remove(p.slug)
         await interaction.response.send_message(f"🗑️ Removed **{p.name}**.", ephemeral=True)
 
-    @group.command(name="add", description="Create a character from a name (AI-generated persona)")
-    @app_commands.describe(name="e.g. 'a grumpy space pirate' or 'a cheerful barista'")
-    async def add_cmd(interaction: discord.Interaction, name: str):
+    @group.command(name="add", description="Create a character (AI-generated persona)")
+    @app_commands.describe(
+        name="the character's name, e.g. 'Hermione Granger' or 'Sensei Yuki'",
+        brief="optional: describe the persona, e.g. 'a strict but caring Japanese teacher'",
+    )
+    async def add_cmd(interaction: discord.Interaction, name: str, brief: str = ""):
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
-            gen = await llm.generate_persona(name)
+            gen = await llm.generate_persona(name, brief)
         except Exception as e:  # noqa: BLE001
             await interaction.followup.send(f"Generation failed: {e}", ephemeral=True)
             return

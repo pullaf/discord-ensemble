@@ -171,14 +171,18 @@ async def memory_summarize(name: str, existing: str, recent: list[str]) -> str:
     return (await _gate_text(system, user, max_tokens=200)).strip()
 
 
-async def generate_persona(name: str) -> dict:
-    """Use the brain model to draft a persona from a character name.
-    Returns {"prompt": str, "keywords": [str]}."""
+async def generate_persona(name: str, brief: str = "") -> dict:
+    """Use the brain model to draft a persona from a character name, and an
+    optional free-text brief describing the kind of persona wanted (e.g. "a
+    strict but caring Japanese teacher"). Returns {"prompt": str, "keywords": [str]}."""
     import json
 
     system = (
-        "You write Discord roleplay character personas. Given a character name, "
-        "output a JSON object with exactly two fields:\n"
+        "You write Discord roleplay character personas. You're given a character "
+        "name and, optionally, a brief describing the kind of character wanted. "
+        "If it's a well-known character, stay true to them; otherwise invent a "
+        "fitting personality from the brief. Output a JSON object with exactly "
+        "two fields:\n"
         '  "prompt": a vivid 2nd-person system prompt ("You are ...") describing '
         "the character's personality, speech style, quirks, and how they behave in "
         "casual Discord chat. No instructions about being an AI, no markdown.\n"
@@ -186,7 +190,10 @@ async def generate_persona(name: str) -> dict:
         f"Write the prompt in {cfg.default_language}.\n"
         "Output ONLY the JSON object, nothing else."
     )
-    raw = (await brain_reply(system, [{"role": "user", "content": f"Character: {name}"}])).strip()
+    ask = f"Character name: {name}"
+    if brief.strip():
+        ask += f"\nBrief: {brief.strip()}"
+    raw = (await brain_reply(system, [{"role": "user", "content": ask}])).strip()
     if raw.startswith("```"):
         raw = raw.strip("`")
         raw = raw[raw.find("{"):raw.rfind("}") + 1] if "{" in raw else raw

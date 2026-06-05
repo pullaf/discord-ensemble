@@ -114,10 +114,11 @@ async def _api_personas(request):
             return web.json_response({"ok": True})
         if action == "generate":
             name = (data.get("name") or "").strip()
+            brief = (data.get("brief") or "").strip()
             if not name:
                 return web.json_response({"error": "name required"}, status=400)
             try:
-                gen = await llm.generate_persona(name)
+                gen = await llm.generate_persona(name, brief)
             except Exception as e:  # noqa: BLE001
                 return web.json_response({"error": str(e)}, status=500)
             p = _personas.create(name, gen["prompt"], gen["keywords"])
@@ -272,8 +273,10 @@ _INDEX_HTML = """<!doctype html>
 <div class="panel" id="panel-personas">
   <div class="card">
     <div class="hdr"><span>CHARACTERS — webhook personas the orchestrator drives</span>
-      <span><input type="text" id="newname" placeholder="new character name…"
-        style="width:200px;background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:5px;padding:3px 6px;font:inherit;">
+      <span><input type="text" id="newname" placeholder="name… (e.g. Sensei Yuki)"
+        style="width:170px;background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:5px;padding:3px 6px;font:inherit;">
+        <input type="text" id="newbrief" placeholder="optional brief… (e.g. a strict but caring Japanese teacher)"
+        style="width:320px;background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:5px;padding:3px 6px;font:inherit;">
         <button onclick="addPersona()">+ add (AI-generate)</button>
         <span id="pmsg" class="meta"></span></span></div>
     <div id="plist"></div>
@@ -404,11 +407,12 @@ async function delPersona(){
 }
 async function addPersona(){
   const name = val('newname').trim(); if(!name) return;
+  const brief = val('newbrief').trim();
   const msg = document.getElementById('pmsg'); msg.textContent='generating…'; msg.style.color='#d29922';
   try {
-    const r = await fetch('/api/personas', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action:'generate', name})}).then(r=>r.json());
+    const r = await fetch('/api/personas', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action:'generate', name, brief})}).then(r=>r.json());
     msg.textContent = r.ok ? ('created '+r.slug) : (r.error||'error'); msg.style.color = r.ok ? '#3fb950' : '#f85149';
-    document.getElementById('newname').value=''; await loadPersonas();
+    document.getElementById('newname').value=''; document.getElementById('newbrief').value=''; await loadPersonas();
     if(r.ok) editPersona(r.slug);
   } catch(e){ msg.textContent='error'; msg.style.color='#f85149'; }
 }
