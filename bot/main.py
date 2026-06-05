@@ -20,7 +20,7 @@ from discord import app_commands
 from .config import cfg
 from .flows import FlowRegistry
 from .gatekeeper import decide
-from . import llm, monitor, store, flows, usermem, webhooks, commands
+from . import llm, monitor, store, flows, usermem, webhooks, commands, channels
 from .personas import PersonaRegistry
 
 intents = discord.Intents.default()
@@ -67,6 +67,7 @@ def _reply_quote(source_msg) -> str:
 
 # Per-channel state
 _recent_speakers: dict[int, dict[int, float]] = defaultdict(dict)  # human activity
+_recent_personas: dict[int, dict[str, float]] = defaultdict(dict)  # persona activity (slug -> ts)
 _human_last: dict[int, float] = defaultdict(float)
 _persona_chain: dict[int, int] = defaultdict(int)   # consecutive persona turns since a human
 _persona_last: dict[int, float] = defaultdict(float)
@@ -107,12 +108,38 @@ def _active_humans(cid: int) -> int:
     return len(seen)
 
 
+def _other_persona_engaged(cid: int, slug: str) -> bool:
+    """Is some persona OTHER than `slug` still active in this channel? Used to
+    suppress the solo tier so bystanders don't pounce on an ongoing chat."""
+    seen = _recent_personas.get(cid, {})
+    cutoff = time.time() - cfg.engaged_window
+    for s in [s for s, ts in seen.items() if ts < cutoff]:
+        del seen[s]
+    return any(s != slug for s in seen)
+
+
 def _name_addressed(persona, text: str) -> bool:
-    return re.search(rf"\b{re.escape(persona.name)}\b", text, re.IGNORECASE) is not None
+    return any(re.search(rf"\b{re.escape(n)}\b", text, re.IGNORECASE) is not None
+               for n in persona.listen_names())
 
 
 def _any_addressed(text: str) -> bool:
     return any(_name_addressed(p, text) for p in persona_reg.enabled())
+
+
+# Phrases that read as "characters, pipe down". Kept fairly explicit to avoid
+# false positives; /persona hush is the deterministic fallback.
+_HUSH_RE = re.compile(
+    r"shut\s*up|shut\s*it|shut the (?:hell|f\w*)\s*up|\bstfu\b|"
+    r"stop (?:talking|replying|responding|spamming|chatting)|"
+    r"be quiet|quiet down|pipe down|\bshush\b|"
+    r"黙って|だまれ|うるさい|静かに",
+    re.IGNORECASE,
+)
+
+
+def _is_hush_request(text: str) -> bool:
+    return bool(_HUSH_RE.search(text))
 
 
 async def _resolve_reply(message: discord.Message):
@@ -144,6 +171,7 @@ class CharacterClient(discord.Client):
         cfg.load_or_seed_file()
         await store.connect()
         persona_reg.load_all()
+        channels.load()
         for p in persona_reg.all():
             await flow_reg(p.slug).load_all()
         await usermem.load_all()
@@ -211,12 +239,30 @@ async def on_message(message: discord.Message):
         return  # personas live in guild channels (webhooks); ignore DMs
 
     cid = message.channel.id
-    _recent_speakers[cid][message.author.id] = time.time()
-    _human_last[cid] = time.time()
+    now = time.time()
+    silence = now - _human_last[cid]  # gap before this message (for hush reset)
+    _recent_speakers[cid][message.author.id] = now
+    _human_last[cid] = now
     _persona_chain[cid] = 0  # a human resets the chain
+
+    # "Shut up" — hush the channel and don't reply to the request itself.
+    if _is_hush_request(message.content):
+        channels.set_hushed(cid, True)
+        if cid in _timers and not _timers[cid].done():
+            _timers[cid].cancel()
+        _timers.pop(cid, None)
+        _buffers.pop(cid, None)
+        return
+
+    # A hush lifts when a character is named again (re-summon) or the room has
+    # been dead long enough that this is a fresh conversation.
+    named = _any_addressed(message.content)
+    if channels.is_hushed(cid) and (named or silence >= cfg.hush_reset_silence):
+        channels.set_hushed(cid, False)
+
     _buffers[cid].append(message)
 
-    if _any_addressed(message.content):
+    if named:
         if cid in _timers and not _timers[cid].done():
             _timers[cid].cancel()
         _timers.pop(cid, None)
@@ -252,6 +298,7 @@ async def _handle_human_batch(batch: list[discord.Message]):
     reply_human_id, reply_slug = await _resolve_reply(last)
     mentioned_ids = {u.id for u in last.mentions}
     active = _active_humans(cid)
+    wild = channels.is_wild(cid) and not channels.is_hushed(cid)
 
     candidates = []
     for p in persona_reg.enabled():
@@ -265,7 +312,9 @@ async def _handle_human_batch(batch: list[discord.Message]):
         await usermem.record(p.slug, gid, author.id, author.display_name, combined)
         addressed = _name_addressed(p, combined) or reply_slug == p.slug
         decision = await decide(flow, addressed=addressed, text=combined,
-                                match_reason=reason, active_humans=active, keywords=p.keywords)
+                                match_reason=reason, active_humans=active,
+                                keywords=p.keywords, wild=wild,
+                                others_engaged=_other_persona_engaged(cid, p.slug))
         monitor.log_event(persona=p.slug, type="decision", author=author.display_name,
                           text=combined[:140], route=reason, tier=decision.tier,
                           respond=decision.respond, detail=decision.detail)
@@ -291,6 +340,7 @@ async def _on_persona_message(message: discord.Message, slug: str):
     may_react = (_persona_chain[cid] < cfg.max_persona_chain
                  and (now - _human_last[cid]) < cfg.persona_react_window)
     active = _active_humans(cid)
+    wild = channels.is_wild(cid) and not channels.is_hushed(cid)
 
     candidates = []
     for p in persona_reg.enabled():
@@ -308,7 +358,9 @@ async def _on_persona_message(message: discord.Message, slug: str):
             continue
         addressed = _name_addressed(p, content)
         decision = await decide(flow, addressed=addressed, text=content,
-                                match_reason=reason, active_humans=active, keywords=p.keywords)
+                                match_reason=reason, active_humans=active,
+                                keywords=p.keywords, wild=wild,
+                                others_engaged=_other_persona_engaged(cid, p.slug))
         monitor.log_event(persona=p.slug, type="decision", author=speaker_name,
                           text=content[:140], route=reason, tier=decision.tier,
                           respond=decision.respond, detail=decision.detail)
@@ -363,6 +415,7 @@ async def _do_reply(channel, cid: int, persona_obj, flow, human_author,
     flow.bot_last_spoke = time.time()
     await flows.persist(flow)
     _persona_last[cid] = time.time()
+    _recent_personas[cid][persona_obj.slug] = time.time()
     _persona_chain[cid] += 1
     monitor.log_event(persona=persona_obj.slug, type="reply", flow=flow.flow_id, reply=reply)
 

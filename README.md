@@ -11,10 +11,22 @@ spamming the channel.
 
 - **Multi-character via webhooks** — add as many characters as you like; each
   appears with its own name/avatar. No separate bot token per character.
+- **Mention-only by default, wild where you want it** — out of the box a
+  character speaks only when one of its names/nicknames is used or someone
+  replies to it. Flip individual channels to free-chatter with
+  `/persona wild on` (run it in the channel — no IDs to copy).
 - **Orchestrator + gatekeeper** — debounces bursts, then decides *whether* each
-  character should speak (direct mention/reply → always; interest keywords →
-  sometimes; ambient chatter → rarely; quiet 1:1 → eager). It doesn't reply to
+  character should speak. In a **wild** channel: direct mention/reply → always;
+  interest keywords → sometimes; ambient chatter → rarely; quiet 1:1 → eager. In
+  a normal channel only the mention/reply path fires. It doesn't reply to
   everything.
+- **Reads the room** — once a character is engaged with someone, *other*
+  characters stop treating the channel as a solo 1:1 and only jump in on genuine
+  interest, so a conversation stays between its participants instead of everyone
+  piling onto every message.
+- **Hush on demand** — tell them to pipe down ("shut up", "be quiet", …) or run
+  `/persona hush`, and the channel goes quiet until a character is named again or
+  the room has been idle a while. They actually read the "stfu".
 - **Conversation flows + topic isolation** — tracks independent conversation
   threads per channel so a character engages the thread it's in and ignores
   unrelated side-chat; flows expire when idle.
@@ -29,8 +41,13 @@ spamming the channel.
 - **Live dashboard** — watch decisions, flows, and memory; tune behavior; and
   create/edit characters (including pasting an avatar image) — all without a
   restart.
-- **Slash commands** — `/persona list | add | enable | disable | remove`, with
-  `/persona add` generating a character from just a name.
+- **Slash commands** — `/persona list | add | enable | disable | remove | wild |
+  hush | unhush`, with `/persona add` generating a character from just a name,
+  `/persona wild on|off|status` toggling free chatter for the current channel,
+  and `/persona hush` muting it until re-summoned.
+- **Default language** — `DEFAULT_LANGUAGE` (also live-tunable in the dashboard)
+  keeps the bot's *internal* text — user-memory profiles and generated personas —
+  in one language, even when users chat in many. Replies still mirror the user.
 
 ## Two-tier model strategy
 

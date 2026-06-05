@@ -29,6 +29,8 @@ async def decide(
     match_reason: str,        # how the msg was routed into this flow
     active_humans: int = 99,  # distinct humans who spoke recently in the channel
     keywords: list[str] | None = None,  # this persona's interest keywords
+    wild: bool = True,        # channel allows ambient/solo/keyword chatter
+    others_engaged: bool = False,  # another persona is already in conversation here
 ) -> Decision:
     now = time.time()
     lowered = text.lower()
@@ -36,6 +38,11 @@ async def decide(
     # Tier 1 — directly addressed: always answer, enter/refresh engagement.
     if addressed:
         return Decision(True, "direct", "addressed")
+
+    # Mention-only channel: nothing below this line may fire. The persona speaks
+    # solely when named or replied-to (both handled by `addressed`).
+    if not wild:
+        return Decision(False, "mention-only", "channel not wild")
 
     # If this flow already contains the bot, we're "in the circle": high prob.
     bot_in_flow = match_reason in ("structural", "semantic") and flow.bot_last_spoke > 0
@@ -57,8 +64,12 @@ async def decide(
         return Decision(False, "engaged", "rolled no")
 
     # Quiet channel — if essentially only this user is talking, they're really
-    # talking to her. Respond eagerly: no cooldown, no LLM gate.
-    if quiet:
+    # talking to her. Respond eagerly: no cooldown, no LLM gate. BUT only if no
+    # other character has already picked up the conversation: once someone's
+    # engaged, this isn't a solo 1:1 anymore, it's a chat in progress, so a
+    # bystander persona shouldn't pounce on every message — it falls through to
+    # the genuine-interest tiers below (read the room).
+    if quiet and not others_engaged:
         if random.random() < cfg.solo_p:
             return Decision(True, "solo", f"alone({active_humans}) p={cfg.solo_p:.2f}")
         return Decision(False, "solo", f"alone({active_humans}) rolled no")

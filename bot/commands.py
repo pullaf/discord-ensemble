@@ -6,10 +6,12 @@ tree and synced per-guild on ready (instant) by main.py.
 """
 from __future__ import annotations
 
+from typing import Literal
+
 import discord
 from discord import app_commands
 
-from . import llm
+from . import llm, channels
 
 
 def register(tree: app_commands.CommandTree, persona_reg) -> None:
@@ -74,5 +76,32 @@ def register(tree: app_commands.CommandTree, persona_reg) -> None:
         await interaction.followup.send(
             f"✨ Created **{p.name}** (`{p.slug}`), enabled with "
             f"{len(p.keywords)} keywords. Tweak it in the dashboard.", ephemeral=True)
+
+    @group.command(name="wild", description="Let characters chat freely in THIS channel (default: mention-only)")
+    @app_commands.describe(mode="on = free chatter here · off = mention-only · status = show current mode")
+    async def wild_cmd(interaction: discord.Interaction, mode: Literal["on", "off", "status"] = "status"):
+        cid = interaction.channel_id
+        if mode == "status":
+            state = "🔊 **wild** (free chatter)" if channels.is_wild(cid) else "🔇 **mention-only**"
+            await interaction.response.send_message(f"This channel is {state}.", ephemeral=True)
+            return
+        on = mode == "on"
+        channels.set_wild(cid, on)
+        msg = ("🔊 This channel is now **wild** — characters may chat freely."
+               if on else
+               "🔇 This channel is now **mention-only** — characters reply only when named or replied to.")
+        await interaction.response.send_message(msg, ephemeral=True)
+
+    @group.command(name="hush", description="Make the characters pipe down in THIS channel until re-summoned")
+    async def hush_cmd(interaction: discord.Interaction):
+        channels.set_hushed(interaction.channel_id, True)
+        await interaction.response.send_message(
+            "🤫 Hushed — characters will stay quiet here until one is named "
+            "again (or the channel goes quiet for a while).", ephemeral=True)
+
+    @group.command(name="unhush", description="Let the characters talk again in THIS channel")
+    async def unhush_cmd(interaction: discord.Interaction):
+        channels.set_hushed(interaction.channel_id, False)
+        await interaction.response.send_message("🔊 Un-hushed.", ephemeral=True)
 
     tree.add_command(group)

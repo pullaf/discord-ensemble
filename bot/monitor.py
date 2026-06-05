@@ -133,6 +133,8 @@ async def _api_personas(request):
                 existing.prompt = data["prompt"]
             if "keywords" in data:
                 existing.keywords = [k.lower() for k in _kw_list(data["keywords"])]
+            if "names" in data:
+                existing.names = _kw_list(data["names"])
             if "avatar_url" in data:
                 existing.avatar_url = data["avatar_url"]
             if "enabled" in data:
@@ -153,7 +155,8 @@ async def _api_personas(request):
     # GET
     return web.json_response([{
         "slug": p.slug, "name": p.name, "prompt": p.prompt,
-        "keywords": ", ".join(p.keywords), "avatar_url": p.avatar_url, "enabled": p.enabled,
+        "keywords": ", ".join(p.keywords), "names": ", ".join(p.names),
+        "avatar_url": p.avatar_url, "enabled": p.enabled,
         "has_avatar": webhooks.has_local_avatar(p.slug),
     } for p in _personas.all()])
 
@@ -282,6 +285,8 @@ _INDEX_HTML = """<!doctype html>
     <div class="cfgrow"><div><label>name</label></div>
       <input type="text" id="pname" style="width:200px;background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:5px;padding:2px 5px;font:inherit;"></div>
     <div class="cfgrow"><div><label>enabled</label></div><input type="checkbox" id="penabled"></div>
+    <label class="meta">names — nicknames that summon this character (comma-separated; blank = use name)</label>
+    <input type="text" id="pnames" style="width:100%;box-sizing:border-box;background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:5px;padding:4px 6px;font:inherit;margin:2px 0 10px;">
     <label class="meta">keywords (comma-separated)</label>
     <input type="text" id="pkeywords" style="width:100%;box-sizing:border-box;background:#0d1117;color:#c9d1d9;border:1px solid #30363d;border-radius:5px;padding:4px 6px;font:inherit;margin:2px 0 10px;">
     <label class="meta">avatar — paste an image below, or give a URL</label>
@@ -354,6 +359,7 @@ function editPersona(slug){
   document.getElementById('petitle').textContent = 'edit — '+p.name;
   document.getElementById('pname').value = p.name;
   document.getElementById('penabled').checked = p.enabled;
+  document.getElementById('pnames').value = p.names||'';
   document.getElementById('pkeywords').value = p.keywords;
   document.getElementById('pavatar').value = p.avatar_url||'';
   document.getElementById('pprompt').value = p.prompt||'';
@@ -373,7 +379,7 @@ async function _post(body){
 }
 async function savePersona(){
   const body = {slug:_editingSlug, name:val('pname'), enabled:document.getElementById('penabled').checked,
-    keywords:val('pkeywords'), avatar_url:val('pavatar'), prompt:val('pprompt')};
+    names:val('pnames'), keywords:val('pkeywords'), avatar_url:val('pavatar'), prompt:val('pprompt')};
   if(_avatarData) body.avatar_data = _avatarData;
   await _post(body);
   _avatarData = null;
@@ -452,7 +458,10 @@ const CFG_HELP = {
   reply_quote_chance: "Chance a character prepends a small '↪ replying to …' quote-link (webhooks can't do native replies). Only fires in multi-user flows.",
   active_window: "How long (seconds) a person counts as 'active' after their last message, for the quiet-channel check.",
   solo_max_humans: "If at most this many humans are active, the channel is 'quiet' and she treats your messages as aimed at her.",
-  solo_p: "Reply chance in a quiet channel (no cooldown, no LLM gate) — high, since you're basically talking to her.",
+  solo_p: "Reply chance in a quiet channel (no cooldown, no LLM gate) — high, since you're basically talking to her. Only applies when no other character is already engaged.",
+  engaged_window: "A character counts as 'still engaged' in a channel for this many seconds after it last spoke. While someone's engaged, other characters stop treating the channel as a solo 1:1 and only chime in on genuine interest.",
+  hush_reset_silence: "After a 'shut up' (a phrase or /persona hush), the channel stays quiet until a character is named again, OR it's been silent this many seconds and someone starts fresh.",
+  default_language: "Language for the bot's INTERNAL text (user-memory profiles, generated personas). Replies still mirror whatever language the user writes in — this only stops memories ending up in random languages.",
   chars_per_second: "Simulated typing speed: longer replies show the typing indicator longer.",
   max_typing_delay: "Hard cap (seconds) on the simulated typing delay, however long the reply is.",
   use_llm_gate: "Use the small model as a final yes/no 'would she jump in here?' check on non-direct messages. Off = pure dice + heuristics (cheaper).",
@@ -462,6 +471,8 @@ async function loadCfg(){
   document.getElementById('cfg').innerHTML = Object.entries(c).map(([k,v])=>{
     const inp = (typeof v === 'boolean')
       ? `<input type="checkbox" data-k="${k}" ${v?'checked':''}>`
+      : (typeof v === 'string')
+      ? `<input type="text" data-k="${k}" value="${esc(v)}" style="width:120px;text-align:left">`
       : `<input type="number" step="any" data-k="${k}" value="${v}">`;
     const help = CFG_HELP[k] ? `<div class="cfgdesc">${esc(CFG_HELP[k])}</div>` : '';
     return `<div class="cfgrow"><div><label>${k}</label>${help}</div>${inp}</div>`;
@@ -470,7 +481,8 @@ async function loadCfg(){
 async function saveCfg(){
   const body = {};
   document.querySelectorAll('#cfg input').forEach(i=>{
-    body[i.dataset.k] = (i.type==='checkbox') ? i.checked : parseFloat(i.value);
+    body[i.dataset.k] = (i.type==='checkbox') ? i.checked
+      : (i.type==='text') ? i.value : parseFloat(i.value);
   });
   const msg = document.getElementById('cfgmsg');
   try {

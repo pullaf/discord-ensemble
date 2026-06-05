@@ -29,14 +29,15 @@ class Persona:
     name: str
     prompt: str
     keywords: list[str] = field(default_factory=list)
+    names: list[str] = field(default_factory=list)  # nicknames that summon this persona; falls back to [name]
     avatar_url: str = ""
     enabled: bool = True
 
     def to_dict(self) -> dict:
         return {
             "slug": self.slug, "name": self.name, "prompt": self.prompt,
-            "keywords": self.keywords, "avatar_url": self.avatar_url,
-            "enabled": self.enabled,
+            "keywords": self.keywords, "names": self.names,
+            "avatar_url": self.avatar_url, "enabled": self.enabled,
         }
 
     @classmethod
@@ -45,9 +46,15 @@ class Persona:
             slug=d["slug"], name=d.get("name", d["slug"]),
             prompt=d.get("prompt", ""),
             keywords=[str(k).lower() for k in d.get("keywords", [])],
+            names=[str(n) for n in d.get("names", []) if str(n).strip()],
             avatar_url=d.get("avatar_url", ""),
             enabled=bool(d.get("enabled", True)),
         )
+
+    def listen_names(self) -> list[str]:
+        """Names/nicknames that summon this persona. Falls back to the
+        canonical name when no nicknames are configured."""
+        return self.names or [self.name]
 
 
 class PersonaRegistry:

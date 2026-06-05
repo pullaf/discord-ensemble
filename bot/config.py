@@ -50,6 +50,11 @@ class Config:
     openai_gatekeeper_model: str = field(default_factory=lambda: _s("OPENAI_GATEKEEPER_MODEL", "gpt-4o-mini"))
     openai_embed_model: str = field(default_factory=lambda: _s("OPENAI_EMBED_MODEL", "text-embedding-3-small"))
 
+    # Language for the bot's *internal* text (user-memory profiles, generated
+    # personas). Replies still mirror whatever language the user writes in; this
+    # only governs operational text so memories don't end up in random languages.
+    default_language: str = field(default_factory=lambda: _s("DEFAULT_LANGUAGE", "English"))
+
     # --- Behaviour / "feel" tuning ---
     debounce_seconds: float = field(default_factory=lambda: _f("DEBOUNCE_SECONDS", 4.0))
     engagement_timeout: float = field(default_factory=lambda: _f("ENGAGEMENT_TIMEOUT", 120.0))
@@ -77,6 +82,15 @@ class Config:
     active_window: float = field(default_factory=lambda: _f("ACTIVE_WINDOW", 300.0))
     solo_max_humans: int = field(default_factory=lambda: _i("SOLO_MAX_HUMANS", 1))
     solo_p: float = field(default_factory=lambda: _f("SOLO_P", 0.85))
+    # A persona counts as "still engaged" in a channel for this long after it last
+    # spoke. While someone is engaged, OTHER personas stop treating the channel as
+    # a solo 1:1 and only chime in on genuine interest (read-the-room).
+    engaged_window: float = field(default_factory=lambda: _f("ENGAGED_WINDOW", 120.0))
+
+    # Hush: when a user tells the characters to stop (a phrase or /persona hush),
+    # the channel goes quiet (mention-only) until a character is named again, or
+    # the room has been silent this long and someone starts a fresh conversation.
+    hush_reset_silence: float = field(default_factory=lambda: _f("HUSH_RESET_SILENCE", 300.0))
 
     # Typing simulation
     chars_per_second: float = field(default_factory=lambda: _f("CHARS_PER_SECOND", 18.0))
@@ -118,6 +132,9 @@ class Config:
 
     # --- Multi-character (orchestrator + webhook personas) ---
     personas_dir: str = field(default_factory=lambda: _s("PERSONAS_DIR", "/app/data/personas"))
+    # Channels flipped to "wild" (full gatekeeper behaviour). Empty = mention-only
+    # everywhere, the safe default. Managed live via /persona wild.
+    wild_channels_file: str = field(default_factory=lambda: _s("WILD_CHANNELS_FILE", "/app/data/wild_channels.json"))
     webhook_name: str = field(default_factory=lambda: _s("WEBHOOK_NAME", "Personas"))
     # Inter-character loop control:
     max_persona_chain: int = field(default_factory=lambda: _i("MAX_PERSONA_CHAIN", 3))      # consecutive persona turns w/o a human
@@ -210,6 +227,9 @@ _TUNABLE = {
     "active_window": float,
     "solo_max_humans": int,
     "solo_p": float,
+    "engaged_window": float,
+    "hush_reset_silence": float,
+    "default_language": str,
     "chars_per_second": float,
     "max_typing_delay": float,
     "use_llm_gate": _as_bool,

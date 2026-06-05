@@ -144,15 +144,25 @@ async def gate_same_topic(topic: str, transcript: str, candidate: str) -> bool:
 async def memory_summarize(name: str, existing: str, recent: list[str]) -> str:
     """Distill a concise, durable memory profile of a user (cheap gate model)."""
     system = (
-        "You maintain a SHORT, CURRENT memory profile of a Discord user, for a "
-        "character who chats with them. Merge the new messages into the existing "
-        "profile, but keep it lean and up to date:\n"
-        "- KEEP durable, defining traits, ongoing interests, and how they relate "
-        "to the character.\n"
-        "- DROP facts that are outdated, contradicted, one-off, trivial, or no "
-        "longer relevant — let stale details fade.\n"
-        "- Prefer the 4-8 most relevant bullets; don't let it grow forever.\n"
-        "Output ONLY the bullet lines (each starting with '- '), no preamble."
+        "You maintain a SHORT, durable memory profile of a Discord user, written "
+        "for a character who chats with them. A good profile captures who this "
+        "PERSON is — their interests, hobbies, work or studies, relationships, "
+        "personality, and how they like to interact — things still true next week.\n"
+        "Rules:\n"
+        "- MERGE the new messages into the existing profile; keep it lean (aim for "
+        "4-8 bullets) and drop anything outdated, contradicted, or trivial.\n"
+        "- ONLY record durable facts about the PERSON. IGNORE talk about the bot, "
+        "the AI characters, or the chat system itself (complaints about replies or "
+        "spam, moderation, server/channel setup, bots being on, links like 'click "
+        "above'), and ignore fleeting reactions, greetings, and one-off questions. "
+        "Also remove any EXISTING bullets that are really about the bot/system "
+        "rather than the person.\n"
+        "- Do NOT invent. If the new messages add nothing durable, repeat the "
+        "existing profile unchanged; if there is genuinely nothing worth "
+        "remembering about the person, output nothing at all.\n"
+        f"- Always write the profile in {cfg.default_language}, regardless of the "
+        "user's language (translate existing bullets if needed).\n"
+        "Output ONLY the bullet lines (each starting with '- '), nothing else."
     )
     user = (
         f"Existing memory about {name}:\n{existing or '(none yet)'}\n\n"
@@ -173,6 +183,7 @@ async def generate_persona(name: str) -> dict:
         "the character's personality, speech style, quirks, and how they behave in "
         "casual Discord chat. No instructions about being an AI, no markdown.\n"
         '  "keywords": 8-14 lowercase topic words the character would perk up at.\n'
+        f"Write the prompt in {cfg.default_language}.\n"
         "Output ONLY the JSON object, nothing else."
     )
     raw = (await brain_reply(system, [{"role": "user", "content": f"Character: {name}"}])).strip()

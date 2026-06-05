@@ -98,12 +98,16 @@ async def _summarize(slug: str, gid: int, uid: int) -> None:
         if not rec or not rec.get("buffer"):
             return
         facts = await llm.memory_summarize(rec["name"], rec.get("facts", ""), rec["buffer"])
+        # Only overwrite when we got something — an empty result means "nothing
+        # durable here", so keep the existing profile rather than wiping it on a
+        # blip. Either way, consume the buffer so noise isn't re-summarized forever.
         if facts:
             rec["facts"] = facts
-            rec["buffer"] = []
-            rec["count"] = 0
-            _save(slug, gid, uid, rec)
-            print(f"[usermem] {slug} refreshed memory for {rec['name']}", flush=True)
+        rec["buffer"] = []
+        rec["count"] = 0
+        _save(slug, gid, uid, rec)
+        print(f"[usermem] {slug} refreshed memory for {rec['name']}"
+              f"{'' if facts else ' (nothing durable)'}", flush=True)
     except Exception as e:  # noqa: BLE001
         print(f"[usermem] summarize failed: {e}", flush=True)
     finally:
